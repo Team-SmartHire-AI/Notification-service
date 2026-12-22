@@ -18,6 +18,28 @@ const originItemSchema = z.string().refine(
   { message: 'Each CORS origin must be "*" or a valid http/https URL' },
 );
 
+const smtpSchema = z.object({
+  SMTP_HOST: z.string().trim().min(1),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_USER: z.string().trim().min(1),
+  SMTP_PASS: z.string().min(1),
+  SMTP_FROM: z.email(),
+});
+
+export type SmtpConfig = z.infer<typeof smtpSchema>;
+
+function parseSmtp(rawEnv: NodeJS.ProcessEnv): SmtpConfig | undefined {
+  if (!Object.keys(smtpSchema.shape).some((key) => rawEnv[key] !== undefined)) {
+    return undefined;
+  }
+  const result = smtpSchema.safeParse(rawEnv);
+  if (!result.success) {
+    const fields = result.error.issues.map((issue) => issue.path.join('.'));
+    throw new Error('Invalid or missing SMTP settings: ' + fields.join(', '));
+  }
+  return result.data;
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -51,6 +73,7 @@ function parseCorsOrigins(rawCorsOrigin: string): string[] {
 }
 
 export interface EnvConfig {
+  smtp?: SmtpConfig;
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
   serviceName: string;
@@ -74,6 +97,7 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
   const corsOrigins = parseCorsOrigins(parsed.data.CORS_ORIGIN);
 
   return {
+    smtp: parseSmtp(rawEnv),
     nodeEnv: parsed.data.NODE_ENV,
     port: parsed.data.PORT,
     serviceName: parsed.data.SERVICE_NAME,

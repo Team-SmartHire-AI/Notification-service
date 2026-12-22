@@ -23,3 +23,15 @@ GitHub Actions runs on every branch push and on pull requests targeting
 The shared Common workflow installs dependencies, checks formatting, runs ESLint
 and TypeScript checks, runs unit and API integration tests, builds the application,
 and builds the Docker image. The image stays on the runner.
+
+## Outgoing email
+
+Copy the SMTP settings from `.env.example` into your local `.env`
+and supply your provider's credentials and verified sender address.
+Restart the service after changing settings. Port 587 uses STARTTLS by default.
+Port 465 uses TLS immediately. Supply secrets at runtime in deployed environments.
+
+With no SMTP settings, `createContainer().emailService` is undefined. A partial
+configuration fails startup. When configured, call `emailService.sendEmail`
+with `to`, `subject`, `text` and optional `html`. The unit tests use no external
+SMTP server. Creating the transport does not verify provider credentials.

@@ -3,8 +3,12 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { APP_LIMITS, LOG_MESSAGES } from './constants/index.js';
+import { createContainer } from './container.js';
+import { startOtpConsumer } from './messaging/otp.consumer.js';
 
-const app = createApp();
+const container = createContainer();
+const app = createApp(container);
+let consumer: ReturnType<typeof startOtpConsumer> | undefined;
 const server: Server = createServer(app);
 
 let isShuttingDown = false;
@@ -36,7 +40,12 @@ function gracefulShutdown(signal: string, exitCode = 0): void {
 
   forceExitTimer.unref();
 
-  server.close((err) => {
+  const drained = consumer?.stop().catch(() => {
+    shutdownExitCode = 1;
+    logger.error('RabbitMQ shutdown failed');
+  });
+  server.close(async (err) => {
+    await drained;
     clearTimeout(forceExitTimer);
     if (err) {
       logger.error({ err }, LOG_MESSAGES.SERVER_CLOSE_ERROR);
@@ -56,6 +65,9 @@ server.on('error', (err) => {
 });
 
 server.listen(env.port, () => {
+  if (env.rabbitmqUrl && container.handleOtpEmail) {
+    consumer = startOtpConsumer(env.rabbitmqUrl, container.handleOtpEmail);
+  }
   logger.info(
     {
       port: env.port,

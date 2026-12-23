@@ -41,6 +41,7 @@ function parseSmtp(rawEnv: NodeJS.ProcessEnv): SmtpConfig | undefined {
 }
 
 const envSchema = z.object({
+  RABBITMQ_URL: z.url({ protocol: /^amqps?$/ }).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   SERVICE_NAME: z.string().trim().min(1).default('notification-service'),
@@ -73,6 +74,7 @@ function parseCorsOrigins(rawCorsOrigin: string): string[] {
 }
 
 export interface EnvConfig {
+  rabbitmqUrl?: string;
   smtp?: SmtpConfig;
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
@@ -96,8 +98,13 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
 
   const corsOrigins = parseCorsOrigins(parsed.data.CORS_ORIGIN);
 
+  const smtp = parseSmtp(rawEnv);
+  if (parsed.data.RABBITMQ_URL && !smtp)
+    throw new Error('RabbitMQ OTP delivery requires SMTP settings');
+
   return {
-    smtp: parseSmtp(rawEnv),
+    rabbitmqUrl: parsed.data.RABBITMQ_URL,
+    smtp,
     nodeEnv: parsed.data.NODE_ENV,
     port: parsed.data.PORT,
     serviceName: parsed.data.SERVICE_NAME,

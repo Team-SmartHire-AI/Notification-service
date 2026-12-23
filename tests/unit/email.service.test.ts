@@ -1,4 +1,4 @@
-import nodemailer from 'nodemailer';
+import { createOtpEmailHandler } from '../../src/handlers/otp-email.handler.js';
 import { describe, expect, it, vi } from 'vitest';
 import { parseEnv } from '../../src/config/env.js';
 import { EmailService } from '../../src/services/email.service.js';
@@ -22,25 +22,64 @@ describe('SMTP configuration', () => {
 });
 
 describe('EmailService', () => {
-  const message = { to: 'recipient@example.com', subject: 'Verification', text: 'Test message' };
+  const to = 'candidate@example.com';
+  const from = 'notifications@example.com';
+  const otp = '012345';
+  const expiresAt = '2099-01-01T13:00:00+05:30';
 
-  it('composes mail offline with the configured sender', async () => {
-    const transport = nodemailer.createTransport({ jsonTransport: true });
-    const send = vi.spyOn(transport, 'sendMail');
-    const service = new EmailService(transport, 'notifications@example.com');
-    await service.sendEmail(message);
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ ...message, from: 'notifications@example.com' }),
-    );
+  function setup() {
+    const sendMail = vi.fn().mockResolvedValue({});
+    const service = new EmailService({ sendMail }, from);
+    return { sendMail, service, handle: createOtpEmailHandler(service) };
+  }
+
+  it('preserves leading zeros and puts the code and UTC expiry only in the bodies', async () => {
+    const { sendMail, handle } = setup();
+    await handle({ to, otp, expiresAt });
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    const mail = sendMail.mock.calls[0][0];
+    expect(mail).toMatchObject({ to, from, subject: 'Verify your SmartHire email' });
+    for (const body of [mail.text, mail.html]) {
+      expect(body).toContain(otp);
+      expect(body).toContain('01 Jan 2099 07:30:00 GMT');
+    }
   });
 
-  it('rejects multiple recipients and propagates delivery errors', async () => {
-    const sendMail = vi.fn().mockRejectedValue(new Error('SMTP unavailable'));
-    const service = new EmailService({ sendMail }, 'notifications@example.com');
+  it('refuses delivery at and after expiry, even for a delayed event', async () => {
+    const { sendMail, handle } = setup();
+    for (const delay of [0, 60000]) {
+      await expect(
+        handle({ to, otp, expiresAt: new Date(Date.now() - delay).toISOString() }),
+      ).rejects.toThrow('expired');
+    }
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it('uses the same sender and layout for interviews and escapes the role', async () => {
+    const { sendMail, service } = setup();
+    await service.sendEmail(to, 'otp', { otp, expiresAt });
+    await service.sendEmail(to, 'interview', { role: 'R&D <Lead>', interviewDate: '2030-11-02' });
+    const mail = sendMail.mock.calls[1][0];
+    expect(mail.subject).toContain('2030-11-02');
+    expect(mail.text).toContain('R&D <Lead>');
+    expect(mail.html).toContain('R&amp;D &lt;Lead&gt;');
+    expect(mail.html.split('<h1')[0]).toEqual(sendMail.mock.calls[0][0].html.split('<h1')[0]);
+  });
+
+  it('validates recipients and interview dates even for direct calls', async () => {
+    const { sendMail, service } = setup();
     await expect(
-      service.sendEmail({ ...message, to: 'a@example.com,b@example.com' }),
+      service.sendEmail('a@example.com,b@example.com', 'otp', { otp, expiresAt }),
+    ).rejects.toThrow();
+    await expect(
+      service.sendEmail(to, 'interview', { role: 'Dev', interviewDate: '2030-02-30' }),
     ).rejects.toThrow();
     expect(sendMail).not.toHaveBeenCalled();
-    await expect(service.sendEmail(message)).rejects.toThrow('SMTP unavailable');
+  });
+
+  it('does not expose SMTP response content on failure', async () => {
+    const { sendMail, handle } = setup();
+    sendMail.mockRejectedValue(new Error('Rejected ' + otp));
+    await expect(handle({ to, otp, expiresAt })).rejects.toThrow(/^Email delivery failed$/);
   });
 });

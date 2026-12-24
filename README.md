@@ -23,6 +23,8 @@ GitHub Actions runs on every branch push and on pull requests targeting
 The shared Common workflow installs dependencies, checks formatting, runs ESLint
 and TypeScript checks, runs unit and API integration tests, builds the application,
 and builds the Docker image. The image stays on the runner.
+A separate job starts an isolated RabbitMQ broker and runs the OTP integration
+test against a local SMTP server. No live email credentials are required.
 
 ## Outgoing email
 

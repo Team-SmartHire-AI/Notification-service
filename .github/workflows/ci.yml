@@ -15,3 +15,31 @@ jobs:
     with:
       docker-build: true
       docker-image-name: notification-service
+
+  rabbitmq-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      rabbitmq:
+        image: rabbitmq:3.13.7-management-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: ci
+          RABBITMQ_DEFAULT_PASS: ci-test-only
+        ports:
+          - 5672/tcp
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Test OTP delivery through RabbitMQ and local SMTP
+        env:
+          RABBITMQ_TEST_URL: amqp://ci:ci-test-only@127.0.0.1:${{ job.services.rabbitmq.ports[5672] }}
+        run: npm run test:integration -- tests/integration/rabbitmq.test.ts

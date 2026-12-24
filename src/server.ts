@@ -1,12 +1,19 @@
 import { createServer, type Server } from 'node:http';
 import { createApp } from './app.js';
+import { connectMongo } from './config/mongodb.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { APP_LIMITS, LOG_MESSAGES } from './constants/index.js';
 import { createContainer } from './container.js';
 import { startOtpConsumer } from './messaging/otp.consumer.js';
 
-const container = createContainer();
+const mongo = env.mongodbUri
+  ? await connectMongo(env.mongodbUri).catch(() => {
+      logger.fatal('MongoDB startup failed. Check the database settings and availability.');
+      process.exit(1);
+    })
+  : undefined;
+const container = createContainer(mongo?.db());
 const app = createApp(container);
 let consumer: ReturnType<typeof startOtpConsumer> | undefined;
 const server: Server = createServer(app);
@@ -26,10 +33,6 @@ function gracefulShutdown(signal: string, exitCode = 0): void {
 
   logger.info({ signal, exitCode: shutdownExitCode }, LOG_MESSAGES.SERVER_SHUTDOWN_SIGNAL);
 
-  if (!server.listening) {
-    process.exit(shutdownExitCode);
-  }
-
   const forceExitTimer = setTimeout(() => {
     logger.error(
       { timeoutMs: APP_LIMITS.SHUTDOWN_TIMEOUT_MS },
@@ -46,6 +49,10 @@ function gracefulShutdown(signal: string, exitCode = 0): void {
   });
   server.close(async (err) => {
     await drained;
+    await mongo?.close().catch(() => {
+      shutdownExitCode = 1;
+      logger.error('MongoDB shutdown failed');
+    });
     clearTimeout(forceExitTimer);
     if (err) {
       logger.error({ err }, LOG_MESSAGES.SERVER_CLOSE_ERROR);
@@ -61,7 +68,7 @@ function gracefulShutdown(signal: string, exitCode = 0): void {
 
 server.on('error', (err) => {
   logger.fatal({ err, port: env.port }, LOG_MESSAGES.SERVER_START_FAILED);
-  process.exit(1);
+  gracefulShutdown('SERVER_START_FAILED', 1);
 });
 
 server.listen(env.port, () => {

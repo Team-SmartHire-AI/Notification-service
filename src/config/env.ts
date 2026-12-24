@@ -41,6 +41,13 @@ function parseSmtp(rawEnv: NodeJS.ProcessEnv): SmtpConfig | undefined {
 }
 
 const envSchema = z.object({
+  MONGODB_URI: z
+    .string()
+    .regex(
+      /^mongodb(?:\+srv)?:\/\/[^/?#]+\/[a-zA-Z][a-zA-Z0-9_-]{0,62}(?:\?[^#]*)?$/,
+      'Expected a MongoDB URI with a database name',
+    )
+    .optional(),
   RABBITMQ_URL: z.url({ protocol: /^amqps?$/ }).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -74,6 +81,7 @@ function parseCorsOrigins(rawCorsOrigin: string): string[] {
 }
 
 export interface EnvConfig {
+  mongodbUri?: string;
   rabbitmqUrl?: string;
   smtp?: SmtpConfig;
   nodeEnv: 'development' | 'test' | 'production';
@@ -103,6 +111,7 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
     throw new Error('RabbitMQ OTP delivery requires SMTP settings');
 
   return {
+    mongodbUri: parsed.data.MONGODB_URI,
     rabbitmqUrl: parsed.data.RABBITMQ_URL,
     smtp,
     nodeEnv: parsed.data.NODE_ENV,

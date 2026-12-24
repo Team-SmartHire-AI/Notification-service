@@ -51,7 +51,7 @@ expiry with a time zone. The sender rejects expired events before submission
 and displays the expiry in UTC. Never log the event, code, or rendered mail.
 
 Identity owns code generation and verification. No signup route,
-database, attempt counter, or resend policy is connected here yet.
+OTP storage, attempt counter, or resend policy is connected here yet.
 
 ### Shared sender
 
@@ -150,3 +150,40 @@ confirmation of the report. Do not log or inspect raw live OTP messages.
 Delivery is at least once. A disconnect after SMTP accepts a message but before
 RabbitMQ receives the acknowledgement can cause duplicate email. A database
 or equivalent state is still needed for deduplication and superseded-code checks.
+
+## MongoDB development connection
+
+The service uses the official Node.js driver. With `MONGODB_URI` configured,
+startup connects and pings the database before starting HTTP and RabbitMQ.
+It tries up to four times with delays of 0.5, 1 and 2 seconds. Without a URI,
+the service can run without persistence. Future repositories can receive
+`container.db`. Shutdown drains the consumer before closing the MongoDB client.
+
+In the shared `dev-infrastructure/infrastructure/.env`, select a free host
+port. This workstation uses `MONGO_PORT=27018` because 27017 is occupied.
+For first-time setup, run these commands from `dev-infrastructure/infrastructure`.
+
+```bash
+sudo docker compose up -d --wait mongo
+sudo bash scripts/provision-mongo-db.sh notification_db notification_user
+```
+
+The provisioning script prompts for a password. Running it again **resets the
+existing user's password**. Use a unique service password and URL-encode it
+in the private Notification-service `.env`. Never use the root credentials.
+
+```dotenv
+MONGODB_URI=mongodb://notification_user:URL_ENCODED_PASSWORD@127.0.0.1:27018/notification_db?authSource=notification_db
+```
+
+For containers on the shared network use `mongo:27017` instead of the published
+host address. Inject the URI at runtime. MongoDB creates collections on first
+use. This setup does not store OTPs or create application collections.
+
+To check database access, run the following in Notification-service with Node 22
+and a development URI in the private `.env`. The test creates and drops only
+its own randomly named collection. Without `MONGODB_TEST_URI` it skips.
+
+```bash
+MONGODB_TEST_URI="$(node --env-file=.env -p 'process.env.MONGODB_URI')" npm run test:integration -- tests/integration/mongodb.test.ts
+```

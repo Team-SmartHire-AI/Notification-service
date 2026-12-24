@@ -163,9 +163,33 @@ expired and failed deliveries produce a persistent reason and timestamp
 only, retained for 24 hours. The original event is acknowledged after broker
 confirmation of the report. Do not log or inspect raw live OTP messages.
 
-Delivery is at least once. A disconnect after SMTP accepts a message but before
-RabbitMQ receives the acknowledgement can cause duplicate email. A database
-or equivalent state is still needed for deduplication and superseded-code checks.
+### Duplicate delivery and future requirements
+
+RabbitMQ can deliver an event more than once. If SMTP accepts the email
+and the consumer disconnects before RabbitMQ receives its acknowledgement,
+the same event may send another email. A lost SMTP response can also cause
+a retry after acceptance. SMTP acceptance does not guarantee inbox delivery.
+
+The current consumer checks expiry on every attempt. It does not track
+previous sends or know whether Identity has replaced a code.
+
+Before enabling deduplication across replicas, implement these requirements together.
+
+1. Identity assigns a stable `eventId` per OTP issuance. Reuse it for retries
+   and assign a new ID for a user-requested resend. Agree on how to check
+   the current issuance with Identity so superseded events can be rejected.
+2. Notification atomically claims each ID using a unique MongoDB index.
+   Record only the ID, delivery state and timestamps. Never persist the OTP
+   or rendered email. Use an expiring lease to recover abandoned claims.
+3. Record SMTP acceptance before acknowledging RabbitMQ. Acknowledge
+   previously accepted IDs without sending again. Defer concurrent claims
+   and retry known transient failures. Retain records through the replay
+   window and remove them with a TTL index.
+4. Test concurrent duplicates, crash recovery, expired and replaced codes,
+   and intentional resends. Simulate a crash after SMTP acceptance but
+   before recording it. MongoDB alone cannot resolve that outcome. Define
+   whether to risk a duplicate or a missed send, or use a provider that
+   honors an idempotency key across retries.
 
 ## MongoDB development connection
 

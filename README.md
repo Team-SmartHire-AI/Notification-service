@@ -26,6 +26,20 @@ and builds the Docker image. The image stays on the runner.
 A separate job starts an isolated RabbitMQ broker and runs the OTP integration
 test against a local SMTP server. No live email credentials are required.
 
+## Delivery timeouts and shutdown
+
+DNS lookup, TCP connection and SMTP greeting each have a five-second timeout.
+Ten seconds of socket inactivity also ends an attempt. These are separate
+limits. An active SMTP conversation can take longer.
+
+On SIGTERM or SIGINT, the service stops accepting work and allows up to
+90 seconds for pending deliveries, acknowledgements and cleanup. This covers
+three attempts with 25 seconds of stalls each, three seconds of retry delays
+and 12 seconds of headroom. It cannot guarantee completion. Compose waits
+100 seconds before killing the container. Allow at least that long in other
+deployments (for example, `docker stop -t 100`). Forced termination can
+leave unacknowledged messages for RabbitMQ to redeliver.
+
 ## Outgoing email
 
 Copy the SMTP settings from `.env.example` into your local `.env`

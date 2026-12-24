@@ -1,12 +1,36 @@
 import { createOtpEmailHandler } from '../../src/handlers/otp-email.handler.js';
 import { describe, expect, it, vi } from 'vitest';
 import { parseEnv } from '../../src/config/env.js';
-import { EmailService } from '../../src/services/email.service.js';
+import nodemailer from 'nodemailer';
+import { createEmailService, EmailService } from '../../src/services/email.service.js';
 
 describe('SMTP configuration', () => {
   it('allows unconfigured development and rejects partial settings', () => {
     expect(parseEnv({}).smtp).toBeUndefined();
     expect(() => parseEnv({ SMTP_HOST: 'smtp.example.com' })).toThrow('SMTP_PASS');
+  });
+
+  it('sets explicit timeouts on the SMTP transport', () => {
+    const transport = vi.spyOn(nodemailer, 'createTransport');
+    try {
+      createEmailService({
+        SMTP_HOST: 'smtp.example.com',
+        SMTP_PORT: 587,
+        SMTP_USER: 'demo',
+        SMTP_PASS: 'test-only',
+        SMTP_FROM: 'notifications@example.com',
+      });
+      expect(transport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dnsTimeout: 5000,
+          connectionTimeout: 5000,
+          greetingTimeout: 5000,
+          socketTimeout: 10000,
+        }),
+      );
+    } finally {
+      transport.mockRestore();
+    }
   });
 
   it('defaults to port 587', () => {

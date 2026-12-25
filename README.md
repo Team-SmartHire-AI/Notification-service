@@ -40,14 +40,43 @@ and 12 seconds of headroom. It cannot guarantee completion. Compose waits
 deployments (for example, `docker stop -t 100`). Forced termination can
 leave unacknowledged messages for RabbitMQ to redeliver.
 
+## Startup and readiness
+
+Set `NODE_ENV=production` in production. Startup fails without both a valid
+`RABBITMQ_URL` and complete SMTP settings. Missing settings in development
+or test allow HTTP-only work. SMTP alone permits direct email calls, but
+queued OTP delivery requires both. Partial SMTP settings or RabbitMQ without
+SMTP fail in every environment. The standalone Compose example defaults
+to development. The production image defaults to production.
+
+Use `GET /health` for liveness. HTTP 200 means the process responds. A broker
+outage should not trigger repeated restarts. Use `GET /ready` to decide
+whether the deployment can process OTP emails. HTTP 200 requires an active
+subscription, SMTP verification and a successful MongoDB ping if configured.
+Otherwise it returns 503, including during HTTP-only development. Checks
+share an in-flight probe and cache SMTP and database results for 30 seconds.
+Subscription state is checked every time. Allow time for SMTP on a cold check.
+Readiness reports status only. It cannot guarantee inbox delivery or pause
+an already running consumer.
+
+```bash
+curl -i http://localhost:3000/health
+curl -i http://localhost:3000/ready
+```
+
 ## Outgoing email
+
+The SMTP transport is created in `src/config/smtp.ts`. EmailService uses
+the injected transport. Each template lives under `src/templates/email`
+and uses the shared layout in `layouts/base.layout.ts`. Add new typed DTOs
+and register their renderers in `template.registry.ts`.
 
 Copy the SMTP settings from `.env.example` into your local `.env`
 and supply your provider's credentials and verified sender address.
 Restart the service after changing settings. Port 587 uses STARTTLS by default.
 Port 465 uses TLS immediately. Supply secrets at runtime in deployed environments.
 
-With no SMTP settings, the container leaves `emailService` and `handleOtpEmail`
+In development or test with no SMTP or RabbitMQ settings, the container leaves `emailService` and `handleOtpEmail`
 undefined. A partial configuration fails startup. Creating the transport
 does not check credentials. An SMTP acceptance confirms submission only.
 
@@ -121,7 +150,7 @@ broker URL for publishing. No real SMTP credentials are needed for this test.
 ### 3. Enable the actual subscriber
 
 Set the following in Notification-service's private `.env` and supply working
-SMTP credentials. Remove the URL to disable the subscriber.
+SMTP credentials. In development or tests, remove the URL to disable the subscriber.
 
 ```dotenv
 RABBITMQ_URL=amqp://notification_mq:URL_ENCODED_PASSWORD@127.0.0.1:5672
@@ -132,6 +161,30 @@ while AMQP reconnects. For containers on the shared `smarthire-network`, use
 `rabbitmq:5672` and inject the URL and SMTP settings at runtime. The standalone
 Compose file does not join that network or inject those secrets.
 
+### Deployment initialization
+
+Before enabling traffic on a fresh broker, run `npm run rabbitmq:setup`
+from the source checkout with dev dependencies installed. In the built
+runtime image use `node dist/messaging/setup.js`. Require exit code zero.
+The command runs independently of the consumer. It declares the durable
+exchange, both queues and the binding. It does not consume messages.
+Repeat after broker resets. The consumer also declares the route on reconnect.
+
+Supply `RABBITMQ_URL` and the same broker's management API origin in
+`RABBITMQ_MANAGEMENT_URL` (for example `http://127.0.0.1:15672` locally,
+HTTPS remotely). Inject `RABBITMQ_ADMIN_USER` and `RABBITMQ_ADMIN_PASSWORD`
+only into this setup job using a credential allowed to manage policies.
+Keep these out of the running application. Queue declaration alone does
+not install the policy. If a different policy applies, reconcile it first.
+
+The `notification-otp-retention` policy limits queued OTP messages to
+seven minutes (420000 ms) from enqueue, only on `notification.email.otp`.
+An older message may expire immediately when the policy is installed.
+This does not extend the OTP deadline. The consumer checks `expiresAt`
+before every attempt. Broker-expired messages never reach the consumer
+for failure reporting. The separate sanitized failure queue retains
+reports for 24 hours.
+
 ### 4. Identity publisher contract
 
 | Setting                 | Value                          |
@@ -141,8 +194,7 @@ Compose file does not join that network or inject those secrets.
 | Durable queue           | `notification.email.otp`       |
 | Sanitized failure queue | `notification.email.otp.dead`  |
 
-These names are proposed for Identity integration. Start the subscriber once
-before publishing so the queue is bound. On an amqplib confirm channel, Identity
+These names are proposed for Identity integration. Run the queue setup below before publishing. On an amqplib confirm channel, Identity
 can publish the existing OTP without logging its value. Handle the channel's
 `return` event for unroutable mandatory messages as well as publisher confirms.
 
@@ -161,7 +213,30 @@ The consumer allows five outstanding deliveries. SMTP 4xx replies and recognized
 after one and two seconds, with an expiry check before each attempt. Permanent and unknown errors skip retries. Invalid,
 expired and failed deliveries produce a persistent reason and timestamp
 only, retained for 24 hours. The original event is acknowledged after broker
-confirmation of the report. Do not log or inspect raw live OTP messages.
+confirmation of the report. Each report has its own message ID and uses
+mandatory routing. RabbitMQ returns an unroutable report before its confirm.
+On a return or negative confirmation, the consumer leaves the original
+unacknowledged and reconnects so RabbitMQ can redeliver it. Do not log or inspect raw live OTP messages.
+
+### Future work for in-app notifications
+
+Implement deduplication and delivery tracking with a dedicated delivery
+table or MongoDB collection during the in-app notifications work. No such
+records are stored today. Track acceptance, retries, failures and timestamps
+without storing codes or email bodies.
+
+A replacement code can arrive before a delayed older code. Both can be
+within their time limits and have different event IDs. Deduplication cannot
+detect this. Before sending or retrying, compare a trusted issuance version
+for that recipient and purpose with the latest issuance, then skip stale
+requests. Already accepted emails cannot be recalled.
+
+Other planned improvements include a temporary MongoDB instance in CI
+with `MONGODB_TEST_URI` so the database test cannot silently skip, capped
+exponential backoff with randomized delays (jitter) to spread retries
+during outages, and monitoring for SMTP acceptance, failures, expiry,
+queue depth, reconnects and delivery latency. Keep secrets and recipient
+addresses out of metrics. The current retry delays remain one and two seconds.
 
 ### Duplicate delivery and future requirements
 

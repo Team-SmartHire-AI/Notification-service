@@ -2,7 +2,8 @@ import { createOtpEmailHandler } from '../../src/handlers/otp-email.handler.js';
 import { describe, expect, it, vi } from 'vitest';
 import { parseEnv } from '../../src/config/env.js';
 import nodemailer from 'nodemailer';
-import { createEmailService, EmailService } from '../../src/services/email.service.js';
+import { createSmtpTransport } from '../../src/config/smtp.js';
+import { EmailService } from '../../src/services/email.service.js';
 
 describe('SMTP configuration', () => {
   it('allows unconfigured development and rejects partial settings', () => {
@@ -13,7 +14,7 @@ describe('SMTP configuration', () => {
   it('sets explicit timeouts on the SMTP transport', () => {
     const transport = vi.spyOn(nodemailer, 'createTransport');
     try {
-      createEmailService({
+      createSmtpTransport({
         SMTP_HOST: 'smtp.example.com',
         SMTP_PORT: 587,
         SMTP_USER: 'demo',

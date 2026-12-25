@@ -7,19 +7,9 @@ import type { OtpEmailEventDto } from '../dtos/send-email.dto.js';
 import { EmailDeliveryError } from '../errors/email-delivery.error.js';
 import { otpEmailEventSchema } from '../validators/email.validator.js';
 
-type Route = Record<keyof typeof OTP_EMAIL_ROUTE, string>;
+import { declareOtpRoute, type Route } from './otp.route.js';
 type Handler = (payload: OtpEmailEventDto) => Promise<void>;
 type Failure = 'invalid' | 'expired' | 'delivery_failed';
-
-export async function declareOtpRoute(channel: ConfirmChannel, route: Route = OTP_EMAIL_ROUTE) {
-  await channel.assertExchange(route.exchange, 'direct', { durable: true });
-  await channel.assertQueue(route.queue, { durable: true });
-  await channel.assertQueue(route.deadQueue, {
-    durable: true,
-    messageTtl: OTP_CONSUMER.failureRetentionMs,
-  });
-  await channel.bindQueue(route.queue, route.exchange, route.key);
-}
 
 export async function deliverOtp(
   content: Buffer,

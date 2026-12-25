@@ -107,6 +107,8 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
   const corsOrigins = parseCorsOrigins(parsed.data.CORS_ORIGIN);
 
   const smtp = parseSmtp(rawEnv);
+  if (parsed.data.NODE_ENV === 'production' && (!smtp || !parsed.data.RABBITMQ_URL))
+    throw new Error('Production OTP delivery requires SMTP and RABBITMQ_URL');
   if (parsed.data.RABBITMQ_URL && !smtp)
     throw new Error('RabbitMQ OTP delivery requires SMTP settings');
 

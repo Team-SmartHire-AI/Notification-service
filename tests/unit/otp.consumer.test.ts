@@ -72,3 +72,19 @@ describe('OTP consumer', () => {
     expect(handle).toHaveBeenCalledTimes(3);
   });
 });
+
+it('rejects missing production delivery settings', () => {
+  const production = { NODE_ENV: 'production' };
+  const smtp = {
+    SMTP_HOST: 'smtp.example.com',
+    SMTP_USER: 'demo',
+    SMTP_PASS: 'test',
+    SMTP_FROM: 'sender@example.com',
+  };
+  expect(() => parseEnv(production)).toThrow('SMTP');
+  expect(() => parseEnv({ ...production, ...smtp })).toThrow('RABBITMQ_URL');
+  expect(() => parseEnv({ ...production, RABBITMQ_URL: 'amqp://localhost' })).toThrow('SMTP');
+  expect(parseEnv({ ...production, ...smtp, RABBITMQ_URL: 'amqp://localhost' }).isProduction).toBe(
+    true,
+  );
+});

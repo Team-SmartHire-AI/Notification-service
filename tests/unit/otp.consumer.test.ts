@@ -88,3 +88,21 @@ it('rejects missing production delivery settings', () => {
     true,
   );
 });
+
+it('stops when the OTP expires while waiting for a retry', async () => {
+  vi.useFakeTimers();
+  try {
+    const handle = vi.fn().mockRejectedValue(new EmailDeliveryError(true));
+    const task = deliverOtp(
+      Buffer.from(
+        JSON.stringify({ ...event, expiresAt: new Date(Date.now() + 500).toISOString() }),
+      ),
+      handle,
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await task).toBe('expired');
+    expect(handle).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

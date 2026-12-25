@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { connect } from 'amqp-connection-manager';
 import type { ConfirmChannel, ConsumeMessage } from 'amqplib';
@@ -10,6 +11,40 @@ import { otpEmailEventSchema } from '../validators/email.validator.js';
 import { declareOtpRoute, type Route } from './otp.route.js';
 type Handler = (payload: OtpEmailEventDto) => Promise<void>;
 type Failure = 'invalid' | 'expired' | 'delivery_failed';
+
+// RabbitMQ returns unroutable mandatory messages before the individual confirm.
+export async function publishFailure(
+  channel: ConfirmChannel,
+  queue: string,
+  report: { reason: Failure; failedAt: string },
+) {
+  const messageId = randomUUID();
+  let returned = false;
+  const onReturn = (message: { properties: { messageId?: string } }) => {
+    if (message.properties.messageId === messageId) returned = true;
+  };
+  channel.on('return', onReturn);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      channel.sendToQueue(
+        queue,
+        Buffer.from(JSON.stringify(report)),
+        {
+          persistent: true,
+          mandatory: true,
+          messageId,
+          contentType: 'application/json',
+        },
+        (error: unknown) => {
+          if (error || returned) reject(new Error('Failure report was not routed'));
+          else resolve();
+        },
+      );
+    });
+  } finally {
+    channel.off('return', onReturn);
+  }
+}
 
 export async function deliverOtp(
   content: Buffer,
@@ -80,11 +115,7 @@ export function startOtpConsumer(url: string, handle: Handler, route: Route = OT
         if (reason) {
           // Never dead-letter the original body, which contains the OTP.
           const report = { reason, failedAt: new Date().toISOString() };
-          channel.sendToQueue(route.deadQueue, Buffer.from(JSON.stringify(report)), {
-            persistent: true,
-            contentType: 'application/json',
-          });
-          await channel.waitForConfirms();
+          await publishFailure(channel, route.deadQueue, report);
           logger.warn({ reason }, 'OTP email event failed');
         }
         channel.ack(message);
@@ -100,7 +131,10 @@ export function startOtpConsumer(url: string, handle: Handler, route: Route = OT
           }
           const task = processMessage(message).catch(() => {
             // A closed channel requeues its unacknowledged deliveries.
-            if (!closed) reconnect();
+            if (!closed) {
+              logger.warn('OTP processing interrupted, reconnecting without acknowledgement');
+              reconnect();
+            }
           });
           inFlight.add(task);
           void task.finally(() => inFlight.delete(task));

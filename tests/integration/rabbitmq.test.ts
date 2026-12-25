@@ -6,7 +6,7 @@ import nodemailer from 'nodemailer';
 import { SMTPServer } from 'smtp-server';
 import { createOtpEmailHandler } from '../../src/handlers/otp-email.handler.js';
 import { OTP_EMAIL_ROUTE } from '../../src/constants/index.js';
-import { startOtpConsumer } from '../../src/messaging/otp.consumer.js';
+import { publishFailure, startOtpConsumer } from '../../src/messaging/otp.consumer.js';
 import { EmailService } from '../../src/services/email.service.js';
 
 test('routes OTP through RabbitMQ to local SMTP and sanitizes failed events', async () => {
@@ -93,5 +93,25 @@ test('routes OTP through RabbitMQ to local SMTP and sanitizes failed events', as
     await connection.close();
     await new Promise<void>((resolve) => smtp.close(resolve));
     expect(remaining.messageCount).toBe(0);
+  }
+});
+
+test('distinguishes concurrent routed and returned failure reports', async () => {
+  const url = process.env.RABBITMQ_TEST_URL;
+  test.skip(!url, 'Set RABBITMQ_TEST_URL');
+  if (!url) return;
+  const connection = await connect(url);
+  try {
+    const ch = await connection.createConfirmChannel();
+    const { queue } = await ch.assertQueue('', { exclusive: true });
+    const report = { reason: 'expired' as const, failedAt: new Date().toISOString() };
+    const results = await Promise.allSettled([
+      publishFailure(ch, randomUUID(), report),
+      publishFailure(ch, queue, report),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled']);
+    expect((await ch.checkQueue(queue)).messageCount).toBe(1);
+  } finally {
+    await connection.close();
   }
 });

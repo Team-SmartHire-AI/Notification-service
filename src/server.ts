@@ -1,3 +1,4 @@
+import { createReadiness } from './config/readiness.js';
 import { createServer, type Server } from 'node:http';
 import { createApp } from './app.js';
 import { connectMongo } from './config/mongodb.js';
@@ -14,7 +15,10 @@ const mongo = env.mongodbUri
     })
   : undefined;
 const container = createContainer(mongo?.db());
-const app = createApp(container);
+const app = createApp(
+  container,
+  createReadiness(container, () => consumer?.isReady() ?? false),
+);
 let consumer: ReturnType<typeof startOtpConsumer> | undefined;
 const server: Server = createServer(app);
 

@@ -118,3 +118,16 @@ test.describe('Centralized Error Handling', () => {
     });
   });
 });
+
+test('liveness stays available as delivery readiness changes', async () => {
+  let ready = false;
+  await withTestServer(
+    createApp(createContainer(), async () => ready),
+    async (api) => {
+      expect((await api.get('/health')).status()).toBe(200);
+      expect((await api.get('/ready')).status()).toBe(503);
+      ready = true;
+      expect((await api.get('/ready')).status()).toBe(200);
+    },
+  );
+});

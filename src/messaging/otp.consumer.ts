@@ -79,16 +79,19 @@ export function startOtpConsumer(url: string, handle: Handler, route: Route = OT
     reconnectTimeInSeconds: OTP_CONSUMER.reconnectSeconds,
     connectionOptions: { timeout: OTP_CONSUMER.connectionTimeoutMs },
   });
+  let subscribed = false;
   let stopping = false;
   let cancel: (() => Promise<unknown>) | undefined;
   const inFlight = new Set<Promise<void>>();
   connection.on('connectFailed', () => logger.warn('RabbitMQ connection failed, retrying'));
   connection.on('disconnect', () => {
+    subscribed = false;
     if (!stopping) logger.warn('RabbitMQ disconnected, retrying');
   });
 
   let recovery: NodeJS.Timeout | undefined;
   function reconnect() {
+    subscribed = false;
     if (stopping || recovery) return;
     recovery = setTimeout(() => {
       recovery = undefined;
@@ -142,6 +145,7 @@ export function startOtpConsumer(url: string, handle: Handler, route: Route = OT
         { noAck: false },
       );
 
+      subscribed = !closed && !stopping;
       cancel = () => channel.cancel(consumerTag);
       logger.info({ queue: route.queue }, 'RabbitMQ OTP consumer ready');
     },
@@ -151,6 +155,7 @@ export function startOtpConsumer(url: string, handle: Handler, route: Route = OT
     reconnect();
   });
   return {
+    isReady: () => subscribed && !stopping,
     ready: () => wrapper.waitForConnect(),
     async stop() {
       stopping = true;

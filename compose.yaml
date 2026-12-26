@@ -1,10 +1,12 @@
 services:
   notification-service:
     build: .
+    stop_grace_period: 100s
     image: notification-service:local
     ports:
       - '127.0.0.1:${NOTIFICATION_PORT:-3000}:3000'
     environment:
+      NODE_ENV: ${NODE_ENV:-development}
       PORT: '3000'
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
       LOG_LEVEL: ${LOG_LEVEL:-info}

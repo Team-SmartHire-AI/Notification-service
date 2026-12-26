@@ -18,7 +18,37 @@ const originItemSchema = z.string().refine(
   { message: 'Each CORS origin must be "*" or a valid http/https URL' },
 );
 
+const smtpSchema = z.object({
+  SMTP_HOST: z.string().trim().min(1),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_USER: z.string().trim().min(1),
+  SMTP_PASS: z.string().min(1),
+  SMTP_FROM: z.email(),
+});
+
+export type SmtpConfig = z.infer<typeof smtpSchema>;
+
+function parseSmtp(rawEnv: NodeJS.ProcessEnv): SmtpConfig | undefined {
+  if (!Object.keys(smtpSchema.shape).some((key) => rawEnv[key] !== undefined)) {
+    return undefined;
+  }
+  const result = smtpSchema.safeParse(rawEnv);
+  if (!result.success) {
+    const fields = result.error.issues.map((issue) => issue.path.join('.'));
+    throw new Error('Invalid or missing SMTP settings: ' + fields.join(', '));
+  }
+  return result.data;
+}
+
 const envSchema = z.object({
+  MONGODB_URI: z
+    .string()
+    .regex(
+      /^mongodb(?:\+srv)?:\/\/[^/?#]+\/[a-zA-Z][a-zA-Z0-9_-]{0,62}(?:\?[^#]*)?$/,
+      'Expected a MongoDB URI with a database name',
+    )
+    .optional(),
+  RABBITMQ_URL: z.url({ protocol: /^amqps?$/ }).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   SERVICE_NAME: z.string().trim().min(1).default('notification-service'),
@@ -51,6 +81,9 @@ function parseCorsOrigins(rawCorsOrigin: string): string[] {
 }
 
 export interface EnvConfig {
+  mongodbUri?: string;
+  rabbitmqUrl?: string;
+  smtp?: SmtpConfig;
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
   serviceName: string;
@@ -73,7 +106,16 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
 
   const corsOrigins = parseCorsOrigins(parsed.data.CORS_ORIGIN);
 
+  const smtp = parseSmtp(rawEnv);
+  if (parsed.data.NODE_ENV === 'production' && (!smtp || !parsed.data.RABBITMQ_URL))
+    throw new Error('Production OTP delivery requires SMTP and RABBITMQ_URL');
+  if (parsed.data.RABBITMQ_URL && !smtp)
+    throw new Error('RabbitMQ OTP delivery requires SMTP settings');
+
   return {
+    mongodbUri: parsed.data.MONGODB_URI,
+    rabbitmqUrl: parsed.data.RABBITMQ_URL,
+    smtp,
     nodeEnv: parsed.data.NODE_ENV,
     port: parsed.data.PORT,
     serviceName: parsed.data.SERVICE_NAME,

@@ -23,6 +23,7 @@ jobs:
       rabbitmq:
         image: rabbitmq:3.13.7-management-alpine
         env:
+          RABBITMQ_DEFAULT_VHOST: notification-test
           RABBITMQ_DEFAULT_USER: ci
           RABBITMQ_DEFAULT_PASS: ci-test-only
         ports:
@@ -41,5 +42,5 @@ jobs:
       - run: npm ci
       - name: Test OTP delivery through RabbitMQ and local SMTP
         env:
-          RABBITMQ_TEST_URL: amqp://ci:ci-test-only@127.0.0.1:${{ job.services.rabbitmq.ports[5672] }}
+          RABBITMQ_TEST_URL: amqp://ci:ci-test-only@127.0.0.1:${{ job.services.rabbitmq.ports[5672] }}/notification-test
         run: npm run test:integration -- tests/integration/rabbitmq.test.ts

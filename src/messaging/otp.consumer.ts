@@ -6,7 +6,7 @@ import { logger } from '../config/logger.js';
 import { OTP_CONSUMER, OTP_EMAIL_ROUTE } from '../constants/index.js';
 import type { OtpEmailEventDto } from '../dtos/send-email.dto.js';
 import { EmailDeliveryError } from '../errors/email-delivery.error.js';
-import { otpEmailEventSchema } from '../validators/email.validator.js';
+import { eventIdSchema, otpEmailEventSchema } from '../validators/email.validator.js';
 
 import { declareOtpRoute, type Route } from './otp.route.js';
 type Handler = (payload: OtpEmailEventDto) => Promise<void>;
@@ -16,7 +16,7 @@ type Failure = 'invalid' | 'expired' | 'delivery_failed';
 export async function publishFailure(
   channel: ConfirmChannel,
   queue: string,
-  report: { reason: Failure; failedAt: string },
+  report: { eventId: string; type: string; reason: Failure; failedAt: string },
 ) {
   const messageId = randomUUID();
   let returned = false;
@@ -51,12 +51,30 @@ export async function deliverOtp(
   handle: Handler,
   isClosed = () => false,
 ): Promise<Failure | undefined> {
-  let payload: unknown;
+  return deliverPayload(parseBody(content), handle, isClosed);
+}
+
+function parseBody(content: Buffer): unknown {
   try {
-    payload = JSON.parse(content.toString('utf8'));
+    return JSON.parse(content.toString('utf8'));
   } catch {
-    return 'invalid';
+    return undefined;
   }
+}
+
+function failureEventId(payload: unknown, messageId: unknown) {
+  const id =
+    payload && typeof payload === 'object' && 'eventId' in payload ? payload.eventId : undefined;
+  return (
+    eventIdSchema.safeParse(id).data ?? eventIdSchema.safeParse(messageId).data ?? randomUUID()
+  );
+}
+
+async function deliverPayload(
+  payload: unknown,
+  handle: Handler,
+  isClosed: () => boolean,
+): Promise<Failure | undefined> {
   const event = otpEmailEventSchema.safeParse(payload);
   if (!event.success) return 'invalid';
   for (let attempt = 1; attempt <= OTP_CONSUMER.maxAttempts; attempt++) {
@@ -114,12 +132,18 @@ export function startOtpConsumer(url: string, handle: Handler, route: Route = OT
       if (stopping) return;
 
       async function processMessage(message: ConsumeMessage) {
-        const reason = await deliverOtp(message.content, handle, () => closed);
+        const payload = parseBody(message.content);
+        const reason = await deliverPayload(payload, handle, () => closed);
         if (reason) {
           // Never dead-letter the original body, which contains the OTP.
-          const report = { reason, failedAt: new Date().toISOString() };
+          const report = {
+            eventId: failureEventId(payload, message.properties.messageId),
+            type: route.key,
+            reason,
+            failedAt: new Date().toISOString(),
+          };
           await publishFailure(channel, route.deadQueue, report);
-          logger.warn({ reason }, 'OTP email event failed');
+          logger.warn(report, 'OTP email event failed');
         }
         channel.ack(message);
       }

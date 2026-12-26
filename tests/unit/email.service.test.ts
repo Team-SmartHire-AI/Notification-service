@@ -70,6 +70,22 @@ describe('EmailService', () => {
     }
   });
 
+  it.each(['PASSWORD_RESET', 'RESET_PASSWORD'])(
+    'renders a password reset email for %s',
+    async (purpose) => {
+      const { sendMail, handle } = setup();
+      await handle({ to, otp, expiresAt, purpose });
+      const mail = sendMail.mock.calls[0][0];
+      expect(mail.subject).toBe('Reset your SmartHire password');
+      for (const body of [mail.text, mail.html]) {
+        expect(body).toContain('password reset screen');
+        expect(body).toContain(otp);
+        expect(body).toContain('01 Jan 2099 07:30:00 GMT');
+        expect(body).not.toContain('signing up');
+      }
+    },
+  );
+
   it('refuses delivery at and after expiry, even for a delayed event', async () => {
     const { sendMail, handle } = setup();
     for (const delay of [0, 60000]) {

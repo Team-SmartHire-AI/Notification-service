@@ -134,8 +134,11 @@ http://127.0.0.1:15672. The AMQP service listens on port 5672.
 
 With Node 22 and project dependencies installed, run this in Notification-service.
 Use the dedicated user, URL-encode special characters in its password and keep
-the URL private. The test publishes synthetic events on unique test resources,
-checks consumer recovery and local SMTP capture, then removes those resources.
+the URL private. Use a disposable virtual host named `notification-test` and a URL ending in
+`/notification-test`. The test uses the application exchange, routing key and
+queues. It deletes and recreates the OTP queue to exercise recovery, then
+removes the topology. Never share this virtual host with a running service.
+It captures email locally and checks failure IDs against real broker deliveries.
 
 ```bash
 read -rs -p 'Test AMQP URL: ' RABBITMQ_TEST_URL
@@ -203,16 +206,22 @@ await channel.assertExchange('smarthire.identity', 'direct', { durable: true });
 channel.publish(
   'smarthire.identity',
   'identity.email.otp.requested',
-  Buffer.from(JSON.stringify({ to, otp, expiresAt })),
-  { persistent: true, mandatory: true, contentType: 'application/json' },
+  Buffer.from(JSON.stringify({ eventId, to, otp, expiresAt, purpose })),
+  { messageId: eventId, persistent: true, mandatory: true, contentType: 'application/json' },
 );
 await channel.waitForConfirms();
 ```
 
 The consumer allows five outstanding deliveries. SMTP 4xx replies and recognized temporary connection failures get two retries
 after one and two seconds, with an expiry check before each attempt. Permanent and unknown errors skip retries. Invalid,
-expired and failed deliveries produce a persistent reason and timestamp
-only, retained for 24 hours. The original event is acknowledged after broker
+expired and failed deliveries produce a report with `eventId`, `type` (the
+application routing key), `reason` and `failedAt`, retained for 24 hours.
+Use a stable opaque UUID per issuance for both the body ID and AMQP messageId.
+The body ID takes priority. Malformed messages can still be traced by messageId.
+If neither ID is usable, a fresh UUID correlates the log and report only, not
+the original issuance or future redeliveries. Never embed an OTP or recipient
+in an identifier. The optional purpose (for example `PASSWORD_RESET`) appears
+in both email bodies. Omitting it preserves the signup email. The original event is acknowledged after broker
 confirmation of the report. Each report has its own message ID and uses
 mandatory routing. RabbitMQ returns an unroutable report before its confirm.
 On a return or negative confirmation, the consumer leaves the original

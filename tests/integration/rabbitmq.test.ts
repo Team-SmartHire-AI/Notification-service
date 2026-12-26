@@ -5,27 +5,27 @@ import { connect } from 'amqplib';
 import nodemailer from 'nodemailer';
 import { SMTPServer } from 'smtp-server';
 import { createOtpEmailHandler } from '../../src/handlers/otp-email.handler.js';
-import { OTP_EMAIL_ROUTE } from '../../src/constants/index.js';
+import { OTP_EMAIL_ROUTE as route } from '../../src/constants/index.js';
 import { publishFailure, startOtpConsumer } from '../../src/messaging/otp.consumer.js';
 import { EmailService } from '../../src/services/email.service.js';
 
 test('routes OTP through RabbitMQ to local SMTP and sanitizes failed events', async () => {
+  test.setTimeout(60000);
   const url = process.env['RABBITMQ_TEST_URL'];
   test.skip(!url, 'Set RABBITMQ_TEST_URL to run with a real test broker');
   if (!url) return;
-  const prefix = randomUUID();
-  const route = {
-    ...OTP_EMAIL_ROUTE,
-    exchange: prefix,
-    queue: prefix + '.otp',
-    deadQueue: prefix + '.dead',
-  };
+  expect(new URL(url).pathname).toBe('/notification-test');
   const connection = await connect(url);
   const channel = await connection.createConfirmChannel();
   const messages: string[] = [];
   const smtp = new SMTPServer({
     disabledCommands: ['AUTH', 'STARTTLS'],
     logger: false,
+    onRcptTo(address, _session, done) {
+      if (address.address === 'reject@example.com')
+        return done(Object.assign(new Error('Rejected'), { responseCode: 550 }));
+      done();
+    },
     onData(stream, _session, done) {
       let body = '';
       stream.on('data', (chunk) => {
@@ -50,41 +50,92 @@ test('routes OTP through RabbitMQ to local SMTP and sanitizes failed events', as
   const consumer = startOtpConsumer(
     url,
     createOtpEmailHandler(new EmailService(transport, 'sender@example.com')),
-    route,
   );
   try {
     await consumer.ready();
     // Deleting our isolated queue simulates a broker cancelling the subscription.
     await channel.deleteQueue(route.queue);
     await expect
-      .poll(async () => (await channel.assertQueue(route.queue, { durable: true })).consumerCount, {
-        timeout: 15000,
-      })
+      .poll(
+        async () => {
+          // A passive check on a missing queue closes only this probe channel.
+          const probe = await connection.createChannel();
+          probe.on('error', () => {});
+          try {
+            return (await probe.checkQueue(route.queue)).consumerCount;
+          } catch (error) {
+            if ((error as { code?: number }).code !== 404) throw error;
+            return 0;
+          } finally {
+            await probe.close().catch(() => undefined);
+          }
+        },
+        { timeout: 15000 },
+      )
       .toBe(1);
-    const event = { to: 'test@example.com', otp: '012345', expiresAt: '2099-01-01T00:00:00Z' };
-    for (const body of [
-      JSON.stringify(event),
-      'bad JSON',
-      JSON.stringify({ ...event, expiresAt: '2000-01-01T00:00:00Z' }),
-    ]) {
+    const event = {
+      to: 'test@example.com',
+      otp: '012345',
+      purpose: 'PASSWORD_RESET',
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    };
+    const invalidId = randomUUID();
+    const rejectedId = randomUUID();
+    function publish(body: string, messageId?: string) {
       channel.publish(route.exchange, route.key, Buffer.from(body), {
+        messageId,
         persistent: true,
         contentType: 'application/json',
       });
     }
+    publish(JSON.stringify(event), randomUUID());
+    publish('bad JSON', invalidId);
+    publish(JSON.stringify({ ...event, to: 'reject@example.com', eventId: rejectedId }));
+    const expected = new Map([
+      [invalidId, 'invalid'],
+      [rejectedId, 'delivery_failed'],
+    ]);
+    // Check correlation across a batch without relying on delivery order.
+    while (expected.size < 100) {
+      const eventId = randomUUID();
+      const expired = expected.size % 2 === 0;
+      const fields = expired ? { expiresAt: new Date(0).toISOString() } : { otp: 'invalid' };
+      publish(JSON.stringify({ ...event, eventId, ...fields }));
+      expected.set(eventId, expired ? 'expired' : 'invalid');
+    }
     await channel.waitForConfirms();
     await expect.poll(() => messages.length).toBe(1);
     expect(messages[0]).toContain(event.otp);
-    await expect.poll(async () => (await channel.checkQueue(route.deadQueue)).messageCount).toBe(2);
-    const reasons = [];
-    for (let i = 0; i < 2; i++) {
+    expect(messages[0]).toContain('password reset');
+    await expect
+      .poll(async () => (await channel.checkQueue(route.deadQueue)).messageCount, {
+        timeout: 15000,
+      })
+      .toBe(expected.size);
+    let lastReport: Parameters<typeof publishFailure>[2] | undefined;
+    while (expected.size) {
       const message = await channel.get(route.deadQueue, { noAck: true });
       if (!message) throw new Error('No failure report');
       const report = JSON.parse(message.content.toString());
-      expect(Object.keys(report).sort()).toEqual(['failedAt', 'reason']);
-      reasons.push(report.reason);
+      expect(expected.has(report.eventId)).toBe(true);
+      expect(report).toEqual({
+        eventId: report.eventId,
+        type: route.key,
+        reason: expected.get(report.eventId),
+        failedAt: expect.any(String),
+      });
+      expected.delete(report.eventId);
+      lastReport = report;
     }
-    expect(reasons.sort()).toEqual(['expired', 'invalid']);
+    await test.step('distinguish concurrent returned and routed reports', async () => {
+      if (!lastReport) throw new Error('Missing failure report');
+      const results = await Promise.allSettled([
+        publishFailure(channel, randomUUID(), lastReport), // deliberately unroutable
+        publishFailure(channel, route.deadQueue, lastReport),
+      ]);
+      expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled']);
+      expect((await channel.checkQueue(route.deadQueue)).messageCount).toBe(1);
+    });
   } finally {
     await consumer.stop();
     const remaining = await channel.deleteQueue(route.queue);
@@ -93,25 +144,5 @@ test('routes OTP through RabbitMQ to local SMTP and sanitizes failed events', as
     await connection.close();
     await new Promise<void>((resolve) => smtp.close(resolve));
     expect(remaining.messageCount).toBe(0);
-  }
-});
-
-test('distinguishes concurrent routed and returned failure reports', async () => {
-  const url = process.env.RABBITMQ_TEST_URL;
-  test.skip(!url, 'Set RABBITMQ_TEST_URL');
-  if (!url) return;
-  const connection = await connect(url);
-  try {
-    const ch = await connection.createConfirmChannel();
-    const { queue } = await ch.assertQueue('', { exclusive: true });
-    const report = { reason: 'expired' as const, failedAt: new Date().toISOString() };
-    const results = await Promise.allSettled([
-      publishFailure(ch, randomUUID(), report),
-      publishFailure(ch, queue, report),
-    ]);
-    expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled']);
-    expect((await ch.checkQueue(queue)).messageCount).toBe(1);
-  } finally {
-    await connection.close();
   }
 });

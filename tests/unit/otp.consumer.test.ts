@@ -14,9 +14,17 @@ describe('OTP consumer', () => {
     expect(() => parseEnv({ RABBITMQ_URL: 'http://localhost' })).toThrow('RABBITMQ_URL');
     expect(() => parseEnv({ RABBITMQ_URL: 'amqp://localhost' })).toThrow('SMTP');
   });
+  it('passes the OTP purpose to the handler', async () => {
+    const payload = { ...event, purpose: 'verification' };
+    const handle = vi.fn();
+    await deliverOtp(Buffer.from(JSON.stringify(payload)), handle);
+    expect(handle).toHaveBeenCalledWith(payload);
+  });
   const { to, otp, expiresAt } = event;
   it.each([
     null,
+    { ...event, purpose: 123 },
+    { ...event, purpose: ' ' },
     { to, otp: 123456, expiresAt },
     { to, otp, expiresAt: 'tomorrow' },
     { to: 'a@example.com,b@example.com', otp, expiresAt },

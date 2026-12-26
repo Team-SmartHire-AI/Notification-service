@@ -5,7 +5,10 @@ export const otpDataSchema = z.object({
   expiresAt: z.iso.datetime({ offset: true }),
 });
 
-export const otpEmailEventSchema = otpDataSchema.extend({ to: z.email() });
+export const otpEmailEventSchema = otpDataSchema.extend({
+  to: z.email(),
+  purpose: z.string().trim().min(1).optional(),
+});
 
 export const interviewDataSchema = z.object({
   interviewDate: z.iso.date(),
